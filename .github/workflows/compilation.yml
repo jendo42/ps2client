@@ -62,7 +62,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Build client and native C fake-PS2Link server
-      run: make -j2 all bin/fake_ps2link bin/crc32
+      run: make -j2 all bin/fake_ps2link bin/crc32 bin/fake_mdns
     - name: Run full network-namespace integration suite
       run: |
         # Keep virtual interfaces and UDP ports off the runner's host network.

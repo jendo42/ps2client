@@ -7,8 +7,9 @@
  #include "ps2link.h"
  #include "network.h"
 #include "resetcheck.h"
+ #include "discover.h"
 
- char hostname[256] = { "192.168.0.10" };
+ char hostname[256] = { "" }; // if none is given, find one
 
  int timeout = -1;
 
@@ -21,7 +22,7 @@
  // The commands: their minimum number of arguments, what they need from the
  // connection, and whether they wait for output afterwards.
  enum { CMD_RESET, CMD_RESETCHECK, CMD_EXECIOP, CMD_EXECEE, CMD_POWEROFF, CMD_SCRDUMP, CMD_NETDUMP, CMD_DUMPMEM, CMD_STARTVU,
-        CMD_STOPVU, CMD_DUMPREG, CMD_GSEXEC, CMD_WRITEMEM, CMD_IOPEXCEP, CMD_LISTEN, CMD_PING, CMD_HEALTH, CMD_CONSOLE };
+        CMD_STOPVU, CMD_DUMPREG, CMD_GSEXEC, CMD_WRITEMEM, CMD_IOPEXCEP, CMD_LISTEN, CMD_PING, CMD_HEALTH, CMD_CONSOLE, CMD_LIST };
 
  #define NEEDS_HOST 1 // ps2link reads or writes host: files, so wait until it can
  #define NO_WAIT    2 // exit right after sending the command
@@ -45,6 +46,7 @@
   { "ping",     CMD_PING,     0, NEEDS_HOST },
   { "health",   CMD_HEALTH,   0, NO_WAIT    },
   { "console",  CMD_CONSOLE,  0, 0          },
+  { "list",     CMD_LIST,     0, NO_WAIT    },
  };
 
  // Register dump types, by name.
@@ -63,6 +65,36 @@
   for (loop0=0; loop0<sizeof(regtypes)/sizeof(regtypes[0]); loop0++) { if (strcmp(string, regtypes[loop0]) == 0) { return loop0; } }
   if (parse_number(string, &value) == 0) { return value; }
   return -1;
+
+ }
+
+ // Show every ps2link on the network.
+ int list_ps2(int timeout_ms) { discover_ps2_t list[DISCOVER_MAX]; int loop0, count;
+
+  count = discover_find(list, DISCOVER_MAX, NULL, 0, timeout_ms);
+  if (count <= 0) {
+   fprintf(stderr, count < 0 ? "Error: Could not send the mDNS query.\n" : "No ps2link found. If it is running, it may be too old to be found, or on another network: use -h <ip>.\n");
+   return PS2CLIENT_EXIT_NOCONNECT;
+  }
+  printf("%-12s  %-15s  %s\n", "MAC", "IP", "VERSION");
+  for (loop0=0; loop0<count; loop0++) { printf("%-12s  %-15s  %s\n", list[loop0].mac, list[loop0].ip, list[loop0].version); }
+  return PS2CLIENT_EXIT_OK;
+
+ }
+
+ // If the hostname is a mac address, or there is none, find the ps2 and replace
+ // the hostname by its address.
+ int find_hostname(void) { discover_ps2_t ps2; char mac[13]; int given = (discover_parse_mac(hostname, mac) == 0);
+
+  if (hostname[0] != 0 && !given) { return 0; }
+  if (discover_find(&ps2, 1, given ? mac : NULL, 1, DISCOVER_TIMEOUT_MS) <= 0) {
+   if (given) { fprintf(stderr, "Error: No ps2link with the address %s found. Try -h <ip>.\n", mac); }
+   else { fprintf(stderr, "Error: No ps2link found on the network. Use -h <ip> or set PS2HOSTNAME.\n"); }
+   return -1;
+  }
+  if (!given) { fprintf(stderr, "Using PS2 %s (%s)\n", ps2.mac, ps2.ip); }
+  snprintf(hostname, sizeof(hostname), "%s", ps2.ip);
+  return 0;
 
  }
 
@@ -152,6 +184,13 @@
     break;
   }
 
+  // Startup network.
+  if (network_startup() < 0) { fprintf(stderr, "Error: Could not startup network.\n"); return PS2CLIENT_EXIT_NOCONNECT; }
+
+  // Find the ps2. The console command listens to any.
+  if (commands[command].id == CMD_LIST) { return list_ps2(timeout > 0 ? timeout * 1000 : DISCOVER_TIMEOUT_MS); }
+  if (commands[command].id != CMD_CONSOLE && find_hostname() < 0) { return PS2CLIENT_EXIT_NOCONNECT; }
+
   // Opt-in host-only reset observer; the legacy reset stays unchanged.
   if (commands[command].id == CMD_RESETCHECK) {
    if (argc != 0) { fprintf(stderr, "Error: resetcheck takes no arguments.\n"); return PS2CLIENT_EXIT_USAGE; }
@@ -168,9 +207,6 @@
   if (commands[command].id != CMD_CONSOLE) { what |= PS2LINK_CONNECT_COMMAND; }
   if ((commands[command].flags & NEEDS_HOST) || commands[command].id == CMD_LISTEN) { what |= PS2LINK_CONNECT_REQUEST; }
   if (!(commands[command].flags & NO_WAIT) && commands[command].id != CMD_PING) { what |= PS2LINK_CONNECT_CONSOLE; }
-
-  // Startup network.
-  if (network_startup() < 0) { fprintf(stderr, "Error: Could not startup network.\n"); return PS2CLIENT_EXIT_NOCONNECT; }
 
   // ping: is ps2link up and serving host: files? -t is how long to try.
   if (commands[command].id == CMD_PING) { int limit = timeout > 0 ? timeout * 1000 : 2000; long long start = time_ms();

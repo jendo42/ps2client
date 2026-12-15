@@ -1,6 +1,6 @@
 
  #CC = i686-w64-mingw32.static-gcc -Wall
- LIB = -lwsock32 -lpthread
+ LIB = -lws2_32 -lpthread
 
  ifeq "x$(PREFIX)" "x"
   PREFIX = $(PS2DEV)
@@ -32,6 +32,11 @@
  obj/ps2netfs.o: src/ps2netfs.c
 	@mkdir -p obj
 	$(CC) $(INC) -c src/ps2netfs.c -o obj/ps2netfs.o
+
+ OFILES += obj/discover.o
+ obj/discover.o: src/discover.c src/discover.h src/network.h src/utility.h
+	@mkdir -p obj
+	$(CC) $(INC) -c src/discover.c -o obj/discover.o
 
  OFILES += obj/resetcheck.o
  obj/resetcheck.o: src/resetcheck.c src/resetcheck.h src/ps2link.h src/utility.h

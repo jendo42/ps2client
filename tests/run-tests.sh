@@ -15,6 +15,7 @@ if [ -z "${PS2CLIENT_TEST_NS:-}" ]; then
     exec unshare -rn env PS2CLIENT_TEST_NS=1 "$0" "$CLIENT"
 fi
 
+unset PS2HOSTNAME
 ip link set lo up
 
 WORK=$(mktemp -d)
@@ -171,6 +172,32 @@ start_fake --max-dumpreg 1
 check "health needs two EE round trips" 69 "${H[@]}" -t 1 health
 expect "health reports first successful round trip" grep -q "round trip 1/2 OK" out.txt
 expect "health rejects missing second EE response" grep -q "round trip 2/2 FAILED" err.txt
+stop_fake
+
+# --- finding ps2link with mDNS
+MAC=00041f123456
+start_fake
+check "list, none found" 69 -t 1 list
+expect "list: error on stderr, stdout empty" test -z "$OUT" -a -n "$ERR"
+check "no hostname, none found" 69 ping
+nsenter -t "$FAKE_PID" -n "$HERE/../bin/fake_mdns" 10.0.0.2 $MAC 10.0.0.2 v1.9.1 00041fabcdef 10.0.0.3 latest &
+MDNS_PID=$!
+sleep 0.2
+check "list" 0 -t 1 list
+expect "list shows each ps2 once" test "$(echo "$OUT" | wc -l)" = 3
+expect "list shows mac, ip and version" grep -Eq "^$MAC +10\.0\.0\.2 +v1\.9\.1$" out.txt
+expect "list shows the second ps2" grep -Eq "^00041fabcdef +10\.0\.0\.3 +latest$" out.txt
+check "no hostname: first ps2 found" 0 ping
+expect "tells which one on stderr only" test "$ERR" = "Using PS2 $MAC (10.0.0.2)" -a -z "$(grep Using out.txt)"
+expect "does not wait for others" test "$MS" -lt 1000
+check "mac as hostname" 0 -h 00:04:1F:12:34:56 ping
+PS2HOSTNAME=$MAC check "mac as PS2HOSTNAME" 0 ping
+check "the other mac" 69 -h 00041fabcdef -t 1 ping
+expect "the other mac has the other address" grep -q "10\.0\.0\.3" err.txt
+check "unknown mac" 69 -h 00041f000000 ping
+check "no hostname: execee" 0 -t 10 -e @@END@@ execee host:nostatus.elf
+check "no hostname: health" 0 health
+kill $MDNS_PID; wait $MDNS_PID 2>/dev/null
 stop_fake
 
 echo "passed $PASS, failed $FAIL"

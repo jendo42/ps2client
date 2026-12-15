@@ -49,7 +49,11 @@ fsclient [-h hostname] <command> <arguments>
 
 #### \[-h hostname]
 
-The address of the remote ps2. This can be an IP or a hostname. If none is given, the environment variable `$PS2HOSTNAME` will be checked for a valid address. If this variable isn't set, a default of 192.168.0.10 will be used.
+The address of the remote ps2. This can be an IP, a hostname or, for `ps2client`, the MAC address of the ps2 (`00041f123456` or `00:04:1f:12:34:56`). If none is given, the environment variable `$PS2HOSTNAME` is used.
+
+If this variable isn't set either, `ps2client` uses the first ps2link that it finds on the network and tells on stderr which one that is. With several of them it can be a different one each time, so set `$PS2HOSTNAME` to a MAC address to always use the same. `fsclient` uses 192.168.0.10 instead.
+
+Finding a ps2 and MAC addresses use mDNS. They need a ps2link that supports it, on the same local network. They do not work from WSL in its default NAT mode.
 
 #### \[-t timeout]
 
@@ -72,6 +76,7 @@ These are the default ports used by `ps2client` and `fsclient`:
 | ps2link commands | UDP | 18194 (`0x4712`) | Host to PS2 |
 | ps2link host: requests | TCP | 18193 (`0x4711`) | Host to PS2 |
 | ps2link console logs | UDP | 18194 (`0x4712`) | PS2 to host |
+| ps2link discovery (mDNS) | UDP | 5353, to 224.0.0.251 | Host to PS2 |
 | ps2netfs file operations | TCP | 18195 (`0x4713`) | Host to PS2 |
 
 The command and console channels use the same UDP port number on different
@@ -94,6 +99,12 @@ log channel is independent of the TCP host: file-serving service.
 Error messages go to stderr; stdout carries only the console output of the ps2.
 
 ### PS2LINK COMMANDS
+
+* `list`
+
+Show the MAC address, IP address and version of each ps2link on the network.
+`-t` is how long to wait for answers (default 2 seconds). The exit status is
+69 if there are none.
 
 * `health`
 

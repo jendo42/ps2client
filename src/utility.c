@@ -120,7 +120,9 @@
   fprintf(stderr, "\n");
   fprintf(stderr, " Usage: ps2client [-h hostname] [-t timeout] [-e marker] <command> [arguments]\n\n");
   fprintf(stderr, " Options:\n\n");
-  fprintf(stderr, "   -h hostname  address of the ps2 (default: $PS2HOSTNAME, else 192.168.0.10)\n");
+  fprintf(stderr, "   -h hostname  name, ip or mac address of the ps2 (default: $PS2HOSTNAME, else\n");
+  fprintf(stderr, "                the first one found on the network; fsclient: ip or name,\n");
+  fprintf(stderr, "                else 192.168.0.10)\n");
   fprintf(stderr, "   -t timeout   exit after <timeout> seconds without console output or requests\n");
   fprintf(stderr, "                (ping: give up after <timeout> seconds, default 2)\n");
   fprintf(stderr, "   -e marker    exit when a console line contains <marker>; the exit status is the\n");
@@ -142,6 +144,7 @@
   fprintf(stderr, "   gsexec <size> <filename>\n");
   fprintf(stderr, "   writemem <offset> <size> <filename>\n");
   fprintf(stderr, "   iopexcep\n");
+  fprintf(stderr, "   list     show the ps2s on the network (-t: how long to wait, default 2)\n");
   fprintf(stderr, "   listen\n");
   fprintf(stderr, "   console  (UDP-only logging without host: service)\n");
   fprintf(stderr, "   ping        verify EE/IOP host: round trip (not ICMP)\n\n");

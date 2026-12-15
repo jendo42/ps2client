@@ -13,7 +13,7 @@
   endif
 
   ifeq ($(OS),Windows_NT)
-   LIBS = -lwsock32
+   LIBS = -lws2_32
   else
    LIBS = -lpthread
   endif
@@ -32,7 +32,7 @@
    all: bin/fsclient bin/ps2client bin/ps2symbolize
 
    clean:
-	rm -f obj/*.o bin/*client* bin/ps2symbolize bin/test_symbolize
+	rm -f obj/*.o bin/*client* bin/ps2symbolize bin/test_symbolize bin/fake_mdns bin/test_discover
   endif
 
   ifneq ($(OS),Windows_NT)
@@ -48,9 +48,10 @@
 	cp bin/ps2symbolize $(DESTDIR)$(PREFIX)/bin
   endif
 
-  check: bin/ps2client bin/fsclient bin/smoke bin/fake_ps2link bin/crc32 bin/ps2symbolize bin/test_symbolize bin/fsclient_smoke
+  check: bin/ps2client bin/fsclient bin/smoke bin/fake_ps2link bin/crc32 bin/ps2symbolize bin/test_symbolize bin/fsclient_smoke bin/fake_mdns bin/test_discover
 	bin/smoke $(CURDIR)/bin/ps2client
 	bin/test_symbolize
+	bin/test_discover
 	bin/fsclient_smoke $(CURDIR)/bin/fsclient
 
  ####################
@@ -71,6 +72,11 @@
   obj/ps2netfs.o: src/ps2netfs.c src/ps2netfs.h
 	@mkdir -p obj
 	$(CC) $(CFLAGS) -c src/ps2netfs.c -o obj/ps2netfs.o
+
+  OFILES += obj/discover.o
+  obj/discover.o: src/discover.c src/discover.h src/network.h src/utility.h
+	@mkdir -p obj
+	$(CC) $(CFLAGS) -c src/discover.c -o obj/discover.o
 
   OFILES += obj/resetcheck.o
   obj/resetcheck.o: src/resetcheck.c src/resetcheck.h src/ps2link.h src/utility.h
@@ -101,6 +107,14 @@
   bin/fake_ps2link: tests/fake_ps2link.c
 	@mkdir -p bin
 	$(CC) $(CFLAGS) $< -o $@ -lpthread
+
+  bin/fake_mdns: tests/fake_mdns.c
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $< -o $@
+
+  bin/test_discover: tests/test_discover.c src/discover.c obj/network.o obj/utility.o
+	@mkdir -p bin
+	$(CC) $(CFLAGS) $^ -o $@
 
   bin/crc32: tests/crc32.c
 	@mkdir -p bin
