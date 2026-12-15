@@ -179,6 +179,10 @@
     if (length > 256) { fprintf(stderr, "Error: The filename and arguments are too long (%d bytes, at most 256 with a null after each).\n", length); return PS2CLIENT_EXIT_USAGE; }
     break;
    }
+   case CMD_RESETCHECK: case CMD_HEALTH:
+    if (argc != 0 || (marker != NULL && commands[command].id == CMD_HEALTH)) { fprintf(stderr, "Error: %s takes no arguments%s.\n", argv[-1], commands[command].id == CMD_HEALTH ? " or marker" : ""); return PS2CLIENT_EXIT_USAGE; }
+    if (timeout == 0 || timeout > 120) { fprintf(stderr, "Error: %s requires a -t timeout between 1 and 120 seconds.\n", argv[-1]); return PS2CLIENT_EXIT_USAGE; }
+    break;
    case CMD_STARTVU: case CMD_STOPVU: case CMD_GSEXEC:
     if (parse_number(argv[0], &number0) < 0) { fprintf(stderr, "Error: Bad number. (%s)\n", argv[0]); return PS2CLIENT_EXIT_USAGE; }
     break;
@@ -197,11 +201,9 @@
 
   // Opt-in host-only reset observer; the legacy reset stays unchanged.
   if (commands[command].id == CMD_RESETCHECK) {
-   if (argc != 0) { fprintf(stderr, "Error: resetcheck takes no arguments.\n"); return PS2CLIENT_EXIT_USAGE; }
    return ps2client_resetcheck(executable, hostname, timeout < 0 ? 10 : timeout);
   }
   if (commands[command].id == CMD_HEALTH) {
-   if (argc != 0 || marker != NULL) { fprintf(stderr, "Error: health takes no arguments or marker.\n"); return PS2CLIENT_EXIT_USAGE; }
    return ps2client_health(executable, hostname, timeout < 0 ? 2 : timeout);
   }
 

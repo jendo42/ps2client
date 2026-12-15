@@ -210,6 +210,7 @@ int main(int argc, char **argv)
     char *listen_args[] = {NULL, "-h", "1.1.l.1", "-t", "1", "listen", NULL};
     if (argc != 2) { fprintf(stderr, "Usage: %s /path/to/ps2client\n", argv[0]); return 2; }
     client = argv[1];
+    unsetenv("PS2HOSTNAME"); /* the tests that need one set it */
     invalid_opt[0] = (char *)client;
     invalid_env[0] = (char *)client;
     listen_args[0] = (char *)client;
