@@ -187,9 +187,13 @@
   // Startup network.
   if (network_startup() < 0) { fprintf(stderr, "Error: Could not startup network.\n"); return PS2CLIENT_EXIT_NOCONNECT; }
 
-  // Find the ps2. The console command listens to any.
+  // Find the ps2. The console command can do without, it then waits for broadcasts.
   if (commands[command].id == CMD_LIST) { return list_ps2(timeout > 0 ? timeout * 1000 : DISCOVER_TIMEOUT_MS); }
-  if (commands[command].id != CMD_CONSOLE && find_hostname() < 0) { return PS2CLIENT_EXIT_NOCONNECT; }
+  if (find_hostname() < 0) {
+   if (commands[command].id != CMD_CONSOLE) { return PS2CLIENT_EXIT_NOCONNECT; }
+   fprintf(stderr, "Waiting for console output from any ps2link.\n");
+   hostname[0] = 0;
+  }
 
   // Opt-in host-only reset observer; the legacy reset stays unchanged.
   if (commands[command].id == CMD_RESETCHECK) {

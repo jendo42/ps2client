@@ -19,7 +19,8 @@
  #include "ps2link.h"
  #include "utility.h"
 
- int console_socket = -1;
+ int console_socket = -1; // gets what ps2link broadcasts
+ int direct_socket = -1;  // gets what ps2link sends to us, once registered
  int request_socket = -1;
  int command_socket = -1;
 
@@ -31,8 +32,15 @@
  long long ps2link_activity = 0;    // time_ms() of the last console output or request
  int ps2link_lost = 0;              // ps2link closed the request connection
  int ps2link_ping_answered = 0;     // the handshake round trip has completed
+ int ps2link_direct = 0;            // ps2link accepted our registration
  int ps2link_marker_seen = 0;
  int ps2link_marker_status = 0;
+
+ // Registering for the console: for how many seconds, and how often to renew it.
+ #define CONSOLE_LEASE    10
+ #define CONSOLE_RENEW_MS 2000
+ #define CONSOLE_RETRY_MS 500
+ #define CONSOLE_RETRIES  3
 
  // The console line being scanned for the marker.
  char *ps2link_marker = NULL;
@@ -116,6 +124,43 @@
 
  }
 
+ // Ask ps2link to send the console output to direct_socket (0 seconds: to stop).
+ // It sends it from the port this goes to, so to a NAT, like that of WSL, it is
+ // the reply to this packet. Renewing it keeps the NAT from forgetting that.
+ static int ps2link_console_register(int seconds) {
+  struct { unsigned int number; unsigned short length; unsigned short seconds; } PACKED command;
+
+  command.number = htonl(PS2LINK_COMMAND_CONSOLE);
+  command.length = htons(sizeof(command));
+  command.seconds = htons(seconds);
+  return network_send(direct_socket, &command, sizeof(command));
+
+ }
+
+ // Is this packet the answer to that?
+ static int ps2link_console_registered(const char *packet, int size) {
+  struct { unsigned int number; unsigned short length; unsigned short seconds; } PACKED response;
+
+  if (size != sizeof(response)) { return 0; }
+  memcpy(&response, packet, sizeof(response));
+  return ntohl(response.number) == PS2LINK_RESPONSE_CONSOLE && ntohs(response.length) == sizeof(response);
+
+ }
+
+ // Register and wait until ps2link accepts it. Returns -1 if it does not.
+ static int ps2link_console_wait(void) { char packet[2048]; int tries, size;
+
+  for (tries=0; tries<2; tries++) {
+   ps2link_console_register(CONSOLE_LEASE);
+   if (network_wait(direct_socket, 1) <= 0) { continue; }
+   size = network_receive(direct_socket, packet, sizeof(packet));
+   if (size >= 0 && ps2link_console_registered(packet, size)) { ps2link_direct = 1; return 0; }
+   if (size < 0) { sleep_ms(100); }
+  }
+  return -1;
+
+ }
+
  ///////////////////////
  // PS2LINK FUNCTIONS //
  ///////////////////////
@@ -128,11 +173,15 @@
 
  int ps2link_connect(char *hostname, int what, int timeout_ms) {
 
-  // Listen on the console port. Only one client can, and a second one
-  // would silently get no output, so this is an error.
+  // The console output comes from ps2link directly, or as a broadcast if it is
+  // too old for that or does not know about us (yet).
   if (what & PS2LINK_CONNECT_CONSOLE) {
    console_socket = network_listen(0x4712, SOCK_DGRAM);
-   if (console_socket < 0) {
+   if (hostname[0] != 0) { direct_socket = network_connect(hostname, 0x4712, SOCK_DGRAM); }
+
+   // Only one client can listen for broadcasts. Another one would silently get
+   // no output if ps2link does not send it directly, so this is an error.
+   if (console_socket < 0 && (direct_socket < 0 || ps2link_console_wait() < 0)) {
     fprintf(stderr, "Error: Could not listen on the console port (UDP 0x4712). Is another ps2client running?\n");
     return PS2CLIENT_EXIT_PORTBUSY;
    }
@@ -162,9 +211,12 @@
    }
   }
 
+  // Register for the console before any command, so that its output comes here.
+  if (direct_socket >= 0 && !ps2link_direct) { ps2link_console_register(CONSOLE_LEASE); }
+
   // Create the threads.
   ps2link_set_activity();
-  if (console_socket >= 0) { pthread_create(&console_thread_id, NULL, ps2link_thread_console, NULL); }
+  if (console_socket >= 0 || direct_socket >= 0) { pthread_create(&console_thread_id, NULL, ps2link_thread_console, NULL); }
   if (request_socket >= 0) { pthread_create(&request_thread_id, NULL, ps2link_thread_request, NULL); }
 
   // End function.
@@ -242,12 +294,13 @@
  int ps2link_disconnect(void) {
   // Kill created threads.
   if (request_socket >= 0) { pthread_cancel(request_thread_id); }
-  if (console_socket >= 0) { pthread_cancel(console_thread_id); }
+  if (console_socket >= 0 || direct_socket >= 0) { pthread_cancel(console_thread_id); }
 
   // Disconnect from the command, request and console ports.
   if (command_socket >= 0) { network_disconnect(command_socket); command_socket = -1; }
   if (request_socket >= 0) { network_disconnect(request_socket); request_socket = -1; }
   if (console_socket >= 0) { network_disconnect(console_socket); console_socket = -1; }
+  if (direct_socket >= 0) { ps2link_console_register(0); network_disconnect(direct_socket); direct_socket = -1; }
 
   // End function.
   return 0;
@@ -986,29 +1039,53 @@ int ps2link_response_getstat(int result, unsigned int mode, unsigned int attr, u
  void *ps2link_thread_console(void *userdata) {
   // As big as a UDP packet can be: recv cuts off what does not fit.
   static char buffer[65536];
+  long long next = time_ms() + CONSOLE_RETRY_MS;
+  int retries = CONSOLE_RETRIES;
 
   (void)userdata;
-  // If the socket isn't open, this thread isn't needed.
-  if (console_socket < 0) { return NULL; }
 
   // Loop forever...
-  for (;;) { int size;
+  for (;;) { int sockets[2] = { console_socket, direct_socket }, loop0, size, highest; long long now = time_ms();
+   fd_set fds; struct timeval tv;
 
-   // Wait for network activity.
-   network_wait(console_socket, -1);
+   // Stay registered. Until ps2link answers ask more often, but not forever:
+   // it may be one that can only broadcast, or not be running yet.
+   if (direct_socket >= 0 && now >= next) {
+    ps2link_console_register(CONSOLE_LEASE);
+    next = now + ((ps2link_get_flag(&ps2link_direct) || retries-- <= 0) ? CONSOLE_RENEW_MS : CONSOLE_RETRY_MS);
+   }
 
-   // Receive the console buffer.
-   size = network_receive(console_socket, buffer, sizeof(buffer));
-   if (size < 0) { sleep_ms(10); continue; }
+   // Wait for network activity, or until it is time to register again.
+   FD_ZERO(&fds); highest = -1;
+   for (loop0=0; loop0<2; loop0++) {
+    if (sockets[loop0] >= 0) { FD_SET(sockets[loop0], &fds); if (sockets[loop0] > highest) { highest = sockets[loop0]; } }
+   }
+   now = next > now ? next - now : 0;
+   tv.tv_sec = now / 1000; tv.tv_usec = (now % 1000) * 1000;
+   size = select(highest + 1, &fds, NULL, NULL, direct_socket >= 0 ? &tv : NULL);
+   if (size < 0) { sleep_ms(10); }
+   if (size <= 0) { continue; }
 
-   // Print out exactly what came in: a packet is not null-terminated.
-   fwrite(buffer, 1, size, stdout);
+   for (loop0=0; loop0<2; loop0++) {
+    if (sockets[loop0] < 0 || !FD_ISSET(sockets[loop0], &fds)) { continue; }
 
-   // Look for the marker.
-   ps2link_scan_console(buffer, size);
+    // Receive the console buffer. This fails if nobody listens on the ps2.
+    size = network_receive(sockets[loop0], buffer, sizeof(buffer));
+    if (size < 0) { sleep_ms(10); continue; }
 
-   // Reset the timeout counter.
-   ps2link_set_activity();
+    // The answer to the registration is not output.
+    if (sockets[loop0] == direct_socket && ps2link_console_registered(buffer, size)) { ps2link_set_flag(&ps2link_direct); continue; }
+
+    // Print out exactly what came in: a packet is not null-terminated.
+    fwrite(buffer, 1, size, stdout);
+
+    // Look for the marker.
+    ps2link_scan_console(buffer, size);
+
+    // Reset the timeout counter.
+    ps2link_set_activity();
+
+   }
 
   }
 

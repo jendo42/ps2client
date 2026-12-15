@@ -174,6 +174,53 @@ expect "health reports first successful round trip" grep -q "round trip 1/2 OK" 
 expect "health rejects missing second EE response" grep -q "round trip 2/2 FAILED" err.txt
 stop_fake
 
+# --- console output sent directly to registered clients
+start_fake --direct
+check "direct console" 3 "${H[@]}" -t 10 -e @@END@@ execee host:status.elf one
+expect "direct: each line once" test "$(grep -c '^hello$' out.txt)" = 1
+"$CLIENT" "${H[@]}" console > second.txt 2>&1 &
+LISTENER=$!
+sleep 0.3
+check "direct: a second client" 3 "${H[@]}" -t 10 -e @@END@@ execee host:status.elf two
+expect "direct: both get the output" test "$(grep -c '^hello$' out.txt)$(grep -c '^hello$' second.txt)" = 11
+expect "direct: registration is not printed" test "$(head -c 6 second.txt)" = "fake: "
+kill $LISTENER; wait $LISTENER 2>/dev/null
+check "direct: renewing is not activity" 124 "${H[@]}" -t 3 -e @@END@@ execee host:/dev/null
+printf 'sleep 12\nprint late\nprint @@END@@ status=0\n' > late.elf
+check "direct: stays registered" 0 "${H[@]}" -t 20 -e @@END@@ execee host:late.elf
+stop_fake
+
+# The same from behind a NAT that only lets replies in, like WSL has: this
+# namespace is the router, the client runs in another one.
+if command -v iptables >/dev/null || [ -x /sbin/iptables ]; then
+    PATH=$PATH:/sbin:/usr/sbin
+    unshare -n sleep 300 &
+    INSIDE=$!
+    while [ "$(readlink /proc/$INSIDE/ns/net)" = "$(readlink /proc/self/ns/net)" ]; do sleep 0.01; done
+    ip link add nat0 type veth peer name nat1
+    ip link set nat1 netns $INSIDE
+    ip addr add 172.31.0.1/24 dev nat0; ip link set nat0 up
+    nsenter -t $INSIDE -n sh -c 'ip link set lo up; ip addr add 172.31.0.2/24 dev nat1; ip link set nat1 up; ip route add default via 172.31.0.1'
+    printf '#!/bin/sh\nexec nsenter -t %s -n "%s" "$@"\n' "$INSIDE" "$CLIENT" > natclient; chmod +x natclient
+    echo 1 > /proc/sys/net/ipv4/ip_forward
+    DIRECT_CLIENT=$CLIENT CLIENT=./natclient
+    start_fake
+    iptables -t nat -A POSTROUTING -s 172.31.0.0/24 -o veth0 -j MASQUERADE
+    check "nat: no console from an old ps2link" 124 "${H[@]}" -t 2 -e @@END@@ execee host:status.elf
+    expect "nat: nothing gets through" test -z "$OUT"
+    stop_fake
+    start_fake --direct
+    check "nat: direct console" 3 "${H[@]}" -t 10 -e @@END@@ execee host:status.elf
+    expect "nat: output" grep -q '^hello$' out.txt
+    check "nat: long packets" 0 "${H[@]}" -t 10 -e @@END@@ execee host:raw.elf
+    expect "nat: all bytes" test "$(grep -c '^A\{1024\}B\{10\}C\{1500\}$' out.txt)" = 1
+    stop_fake
+    CLIENT=$DIRECT_CLIENT
+    kill $INSIDE; wait $INSIDE 2>/dev/null
+else
+    echo "SKIP console through a NAT (no iptables)"
+fi
+
 # --- finding ps2link with mDNS
 MAC=00041f123456
 start_fake

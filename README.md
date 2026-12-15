@@ -86,13 +86,20 @@ channel, while `ping`, `listen` and commands that access `host:` also use the
 TCP request connection. TCP connections are bidirectional, while the console
 log channel is independent of the TCP host: file-serving service.
 
+`ps2client` asks ps2link to send the console output directly to it, as the reply
+to a packet to the command port. So it also gets through a NAT, like that of WSL,
+and several clients can receive it. An older ps2link ignores this and broadcasts
+the output to port 18194 of all hosts. This does not get through a NAT, and only
+one client on a host can receive it.
+
 ### EXIT STATUS
 
 * `0`: done (or the idle timeout passed, without `-e`)
 * `64`: usage error
 * `69`: ps2link is not answering
 * `74`: ps2link closed the connection (reset, reboot or crash of the ps2)
-* `75`: the console port is in use, probably by another ps2client
+* `75`: the console port is in use, probably by another ps2client, and ps2link
+  does not send the output directly
 * `124`: with `-e`: the idle timeout passed before the marker
 * with `-e`: the status from the marker line
 
@@ -225,7 +232,8 @@ previous releases. This requires a working ps2link connection.
 
 Listen to UDP console logs without connecting to the PS2, opening the TCP
 request channel, or serving `host:` file requests. This also works while
-ps2link is temporarily unavailable.
+ps2link is temporarily unavailable. If no ps2 is given and none is found, it
+shows what any ps2link broadcasts.
 
 * `ping`
 

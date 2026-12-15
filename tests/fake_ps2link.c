@@ -18,6 +18,9 @@
 #define CMD_RESET 0xBABE0201u
 #define CMD_EXECEE 0xBABE0203u
 #define CMD_DUMPREG 0xBABE020Au
+#define CMD_CONSOLE 0xBABE020Eu
+#define RLY_CONSOLE 0xBABE020Fu
+#define MAX_DIRECT 4
 #define REQ_OPEN 0xBABE0111u
 #define REQ_CLOSE 0xBABE0121u
 #define REQ_READ 0xBABE0131u
@@ -32,6 +35,8 @@ struct fake {
     int dumpreg_count;
     int reset_outage_ms;
     long long unavailable_until_ms;
+    int direct; /* accept console registrations, like a new ps2link */
+    struct { struct sockaddr_in addr; long long until_ms; } direct_clients[MAX_DIRECT];
 };
 static struct fake fake = {
     .client = -1, .lock = PTHREAD_MUTEX_INITIALIZER, .max_dumpreg = -1
@@ -165,9 +170,39 @@ static unsigned char *load_file(const char *path, int flags, size_t *length)
     data[*length] = '\0';
     return data;
 }
+/* A console registration: the sender gets the output, from the command port */
+static void register_console(const unsigned char *packet, const struct sockaddr_in *from)
+{
+    int seconds = packet[6] << 8 | packet[7], i, slot = -1;
+    unsigned char reply[8];
+    for (i = 0; i < MAX_DIRECT; i++) {
+        int live = fake.direct_clients[i].until_ms > now_ms();
+        if (live && fake.direct_clients[i].addr.sin_addr.s_addr == from->sin_addr.s_addr &&
+            fake.direct_clients[i].addr.sin_port == from->sin_port) { slot = i; break; }
+        if (!live && slot < 0) slot = i;
+    }
+    if (slot < 0) return;
+    pthread_mutex_lock(&fake.lock);
+    fake.direct_clients[slot].addr = *from;
+    fake.direct_clients[slot].until_ms = now_ms() + seconds * 1000;
+    pthread_mutex_unlock(&fake.lock);
+    if (!seconds) return;
+    memcpy(reply, packet, sizeof(reply));
+    put32(reply, RLY_CONSOLE);
+    sendto(fake.commands, reply, sizeof(reply), 0, (const struct sockaddr *)from, sizeof(*from));
+}
 static void console(const void *data, size_t len)
 {
     struct sockaddr_in peer;
+    int i, sent = 0;
+    pthread_mutex_lock(&fake.lock);
+    for (i = 0; i < MAX_DIRECT; i++) {
+        if (fake.direct_clients[i].until_ms <= now_ms()) continue;
+        sendto(fake.commands, data, len, 0, (struct sockaddr *)&fake.direct_clients[i].addr, sizeof(peer));
+        sent = 1;
+    }
+    pthread_mutex_unlock(&fake.lock);
+    if (sent) return;
     pthread_mutex_lock(&fake.lock);
     peer = fake.client_addr;
     pthread_mutex_unlock(&fake.lock);
@@ -332,11 +367,12 @@ int main(int argc, char **argv)
             fake.ignore_dumpreg = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--max-dumpreg") && i + 1 < argc)
             fake.max_dumpreg = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--direct")) fake.direct = 1;
         else if (!strcmp(argv[i], "--reset-outage-ms") && i + 1 < argc)
             fake.reset_outage_ms = atoi(argv[++i]);
         else { fprintf(stderr, "Unknown option: %s\n", argv[i]); return 2; }
     }
-    if (!ip) { fprintf(stderr, "Usage: fake_ps2link --bind IPV4 [--ignore-dumpreg N] [--max-dumpreg N] [--reset-outage-ms N]\n"); return 2; }
+    if (!ip) { fprintf(stderr, "Usage: fake_ps2link --bind IPV4 [--ignore-dumpreg N] [--max-dumpreg N] [--reset-outage-ms N] [--direct]\n"); return 2; }
     fake.listener = bind_port(SOCK_STREAM, ip, 0x4711);
     fake.commands = bind_port(SOCK_DGRAM, ip, 0x4712);
     if (fake.listener < 0 || fake.commands < 0 || listen(fake.listener, 5) < 0) {
@@ -362,8 +398,12 @@ int main(int argc, char **argv)
               setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one)); }
         } else if (FD_ISSET(fake.commands, &set)) {
             unsigned char packet[2048];
-            ssize_t n = recv(fake.commands, packet, sizeof(packet), 0);
-            if (n > 0 && fake.client >= 0) command_packet(packet, (size_t)n);
+            struct sockaddr_in from;
+            socklen_t len = sizeof(from);
+            ssize_t n = recvfrom(fake.commands, packet, sizeof(packet), 0, (struct sockaddr *)&from, &len);
+            if (n == 8 && get32(packet) == CMD_CONSOLE) {
+                if (fake.direct) register_console(packet, &from);
+            } else if (n > 0 && fake.client >= 0) command_packet(packet, (size_t)n);
         }
     }
 }
